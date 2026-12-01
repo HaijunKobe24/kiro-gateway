@@ -272,6 +272,10 @@ class AwsEventStreamParser:
         # chunks must not be dropped (very common for CJK reasoning text).
         self._decoder = codecs.getincrementaldecoder('utf-8')(errors='ignore')
         self.last_content: Optional[str] = None  # For deduplicating repeating content
+        # Content frames dropped because they equal the previous one (diagnostics only: a model
+        # stuck repeating a token shows up here as thousands of dropped frames)
+        self.duplicate_content_frames = 0
+        self.duplicate_content_chars = 0
         self.current_tool_call: Optional[Dict[str, Any]] = None
         self.tool_calls: List[Dict[str, Any]] = []
     
@@ -411,6 +415,8 @@ class AwsEventStreamParser:
         
         # Deduplicate repeating content
         if content == self.last_content:
+            self.duplicate_content_frames += 1
+            self.duplicate_content_chars += len(content)
             return None
         
         self.last_content = content

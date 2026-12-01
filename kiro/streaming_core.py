@@ -131,12 +131,18 @@ class StreamResult:
         tool_calls: List of tool calls
         usage: Usage information
         context_usage_percentage: Context usage percentage from Kiro API
+        upstream_bytes: Bytes received from the upstream (all attempts)
+        duplicate_content_frames: Content frames dropped as duplicates of the previous frame
+        duplicate_content_chars: Characters in those dropped frames
     """
     content: str = ""
     thinking_content: str = ""
     tool_calls: List[Dict[str, Any]] = field(default_factory=list)
     usage: Optional[Union[float, int, Dict[str, Any]]] = None
     context_usage_percentage: Optional[float] = None
+    upstream_bytes: int = 0
+    duplicate_content_frames: int = 0
+    duplicate_content_chars: int = 0
 
 
 @dataclass
@@ -388,6 +394,9 @@ async def _parse_single_stream(
         logger.error(f"Error during stream parsing: [{error_type}] {error_msg}", exc_info=True)
         raise
     finally:
+        if outcome is not None:
+            outcome.duplicate_content_frames += parser.duplicate_content_frames
+            outcome.duplicate_content_chars += parser.duplicate_content_chars
         if evidence is not None:
             # Read the tool state BEFORE any finalization: the interrupted tool keeps its raw
             # partial arguments (get_tool_calls() would normalize them to "{}")
@@ -804,6 +813,9 @@ async def collect_stream_to_result(
         elif event.type == "context_usage" and event.context_usage_percentage is not None:
             result.context_usage_percentage = event.context_usage_percentage
     
+    result.upstream_bytes = outcome.scanner.bytes_received
+    result.duplicate_content_frames = outcome.duplicate_content_frames
+    result.duplicate_content_chars = outcome.duplicate_content_chars
     if check_stream_outcome(outcome):
         raise outcome.to_error()
     
@@ -854,6 +866,9 @@ def calculate_tokens_from_context_usage(
 # Longest tool name written to the summary line, and how many names are listed
 RESPONSE_SUMMARY_MAX_TOOL_NAME_LEN = 40
 RESPONSE_SUMMARY_MAX_TOOL_NAMES = 5
+# Dropped duplicate content frames at which the summary line is logged as WARNING. A model that
+# is stuck repeating one token makes the parser drop thousands of identical frames.
+RESPONSE_SUMMARY_DUPLICATE_WARN_FRAMES = 20
 
 
 def format_response_summary(
@@ -865,6 +880,9 @@ def format_response_summary(
     tool_names: List[str],
     truncated_tools: int,
     metering_seen: bool,
+    upstream_bytes: int = 0,
+    duplicate_frames: int = 0,
+    duplicate_chars: int = 0,
 ) -> str:
     """
     Build the one-line fingerprint of a finished model response (no content, only sizes).
@@ -882,6 +900,9 @@ def format_response_summary(
         tool_names: Names of the tool calls in the response, in order
         truncated_tools: Number of tool calls whose arguments arrived truncated
         metering_seen: Whether the upstream sent its end-of-response metering signal
+        upstream_bytes: Bytes received from the upstream for this response (0 if unknown)
+        duplicate_frames: Content frames the parser dropped as repeats of the previous frame
+        duplicate_chars: Characters contained in those dropped frames
 
     Returns:
         Space separated key=value fields
@@ -897,7 +918,8 @@ def format_response_summary(
         f"api={api} model={model} finish={finish_reason} text_chars={text_chars} "
         f"reasoning_chars={reasoning_chars} tool_calls={len(tool_names)}[{names_text}] "
         f"truncated_tools={truncated_tools} metering={str(metering_seen).lower()} "
-        f"empty={str(empty).lower()}"
+        f"empty={str(empty).lower()} upstream_bytes={upstream_bytes} "
+        f"dup_frames={duplicate_frames} dup_chars={duplicate_chars}"
     )
 
 
@@ -910,6 +932,9 @@ def log_response_summary(
     tool_names: List[str],
     truncated_tools: int = 0,
     metering_seen: bool = True,
+    upstream_bytes: int = 0,
+    duplicate_frames: int = 0,
+    duplicate_chars: int = 0,
 ) -> None:
     """
     Log one INFO [ResponseSummary] line for a finished response.
@@ -927,13 +952,21 @@ def log_response_summary(
         tool_names: Names of the tool calls in the response, in order
         truncated_tools: Number of tool calls whose arguments arrived truncated
         metering_seen: Whether the upstream sent its end-of-response metering signal
+        upstream_bytes: Bytes received from the upstream for this response (0 if unknown)
+        duplicate_frames: Content frames the parser dropped as repeats of the previous frame
+        duplicate_chars: Characters contained in those dropped frames
     """
     summary = format_response_summary(
         api, model, finish_reason, text_chars, reasoning_chars,
         tool_names, truncated_tools, metering_seen,
+        upstream_bytes, duplicate_frames, duplicate_chars,
     )
-    # Positional argument: tool names or models may contain braces that loguru would format
-    logger.info("[ResponseSummary] {}", summary)
+    # Positional argument: tool names or models may contain braces that loguru would format.
+    # Many dropped duplicate frames mean the model looped on one token: make that stand out.
+    if duplicate_frames >= RESPONSE_SUMMARY_DUPLICATE_WARN_FRAMES:
+        logger.warning("[ResponseSummary] {}", summary)
+    else:
+        logger.info("[ResponseSummary] {}", summary)
 
 
 # ==================================================================================================

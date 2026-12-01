@@ -1191,6 +1191,9 @@ class TestStreamingAnthropicContextUsage:
             tool_calls=[],
             context_usage_percentage=None,
             usage={"cacheReadInputTokens": 12, "cacheCreationInputTokens": 34},
+            upstream_bytes=0,
+            duplicate_content_frames=0,
+            duplicate_content_chars=0,
         )
 
         with patch('kiro.streaming_anthropic.collect_stream_to_result', return_value=mock_result):
@@ -3689,3 +3692,48 @@ class TestAnthropicResponseSummaryLog:
         assert len(lines) == 1
         assert "finish=tool_use" in lines[0]
         assert "tool_calls=1[Read]" in lines[0]
+
+
+class TestAnthropicResponseSummaryDuplicates:
+    """[ResponseSummary] reports upstream size and dropped duplicate frames (Anthropic, both modes)."""
+
+    @pytest.mark.asyncio
+    async def test_streaming_looping_model_shows_up_in_the_summary(self, aws_frames):
+        """
+        What it does: Streams 40 identical content frames.
+        Purpose: WARNING line with the dropped frame counts and the real upstream size.
+        """
+        data = aws_frames.content("ab") * 40 + aws_frames.context_usage(5.0) + aws_frames.metering(0.5)
+        lines = _anthropic_summary_lines(await TestAnthropicResponseSummaryLog._stream_logs([data]))
+        assert len(lines) == 1
+        assert lines[0].startswith("WARNING|")
+        assert "dup_frames=39" in lines[0]
+        assert "dup_chars=78" in lines[0]
+        assert f"upstream_bytes={len(data)}" in lines[0]
+
+    @pytest.mark.asyncio
+    async def test_non_streaming_looping_model_shows_up_in_the_summary(self, aws_frames):
+        """
+        What it does: Collects the same looping stream in non-streaming mode.
+        Purpose: Non-streaming responses report the counters too.
+        """
+        data = aws_frames.content("ab") * 40 + aws_frames.context_usage(5.0) + aws_frames.metering(0.5)
+        lines = _anthropic_summary_lines(await TestAnthropicResponseSummaryLog._collect_logs([data]))
+        assert len(lines) == 1
+        assert lines[0].startswith("WARNING|")
+        assert "dup_frames=39" in lines[0]
+        assert f"upstream_bytes={len(data)}" in lines[0]
+
+    @pytest.mark.asyncio
+    async def test_clean_response_reports_zero_duplicates(self, aws_frames):
+        """
+        What it does: Normal response in both modes.
+        Purpose: dup_frames=0 and INFO level.
+        """
+        data = _normal_bytes(aws_frames)
+        for lines in (
+            _anthropic_summary_lines(await TestAnthropicResponseSummaryLog._stream_logs([data])),
+            _anthropic_summary_lines(await TestAnthropicResponseSummaryLog._collect_logs([data])),
+        ):
+            assert lines[0].startswith("INFO|")
+            assert "dup_frames=0 dup_chars=0" in lines[0]

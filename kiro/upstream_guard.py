@@ -285,11 +285,16 @@ class StreamOutcome:
         produced_text: A non-empty content event was produced
         produced_tool_use: A tool_use event was produced
         finished: parse_kiro_stream reached the normal end of the stream
+        duplicate_content_frames: Content frames the parser dropped because they equal the
+            previous frame (summed over all attempts of the response)
+        duplicate_content_chars: Characters in those dropped frames
     """
     scanner: UpstreamFrameScanner = field(default_factory=UpstreamFrameScanner)
     produced_text: bool = False
     produced_tool_use: bool = False
     finished: bool = False
+    duplicate_content_frames: int = 0
+    duplicate_content_chars: int = 0
 
     def record_event(self, event: Any) -> None:
         """

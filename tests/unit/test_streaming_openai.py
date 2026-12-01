@@ -3244,3 +3244,36 @@ class TestOpenaiResponseSummaryNullFunction:
                 )
             ]
         assert items[-1].strip() == "data: [DONE]"
+
+
+class TestOpenaiResponseSummaryDuplicates:
+    """[ResponseSummary] reports upstream size and dropped duplicate frames (OpenAI, both modes)."""
+
+    @pytest.mark.asyncio
+    async def test_looping_model_shows_up_in_the_summary(self, aws_frames):
+        """
+        What it does: Streams 40 identical content frames (a model stuck on one token).
+        Purpose: Only the first frame reaches the client; the line is a WARNING with the counts
+        and the real upstream size, so the situation can be diagnosed from the log alone.
+        """
+        data = aws_frames.content("ab") * 40 + aws_frames.context_usage(5.0) + aws_frames.metering(0.5)
+        messages = await TestOpenaiResponseSummaryLog._stream_logs([data])
+        lines = _summary_lines(messages)
+        assert len(lines) == 1
+        assert lines[0].startswith("WARNING|")
+        assert "text_chars=2 " in lines[0]
+        assert "dup_frames=39" in lines[0]
+        assert "dup_chars=78" in lines[0]
+        assert f"upstream_bytes={len(data)}" in lines[0]
+
+    @pytest.mark.asyncio
+    async def test_clean_stream_reports_zero_duplicates(self, aws_frames):
+        """
+        What it does: Normal stream.
+        Purpose: dup_frames=0 and an INFO line; upstream_bytes equals the bytes received.
+        """
+        data = _normal_bytes(aws_frames)
+        lines = _summary_lines(await TestOpenaiResponseSummaryLog._stream_logs([data]))
+        assert lines[0].startswith("INFO|")
+        assert "dup_frames=0 dup_chars=0" in lines[0]
+        assert f"upstream_bytes={len(data)}" in lines[0]

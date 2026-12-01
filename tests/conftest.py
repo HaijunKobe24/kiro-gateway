@@ -19,6 +19,12 @@ from datetime import datetime, timezone
 
 import httpx
 from fastapi.testclient import TestClient
+import dotenv
+
+# Tests must not depend on the developer's local .env (it may override defaults such as
+# FIRST_TOKEN_MAX_RETRIES or WEB_SEARCH_ENABLED). kiro.config calls load_dotenv() when it is
+# first imported, which happens after this conftest is loaded, so replace it with a no-op here.
+dotenv.load_dotenv = lambda *args, **kwargs: False
 
 
 # =============================================================================

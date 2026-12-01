@@ -1033,3 +1033,25 @@ class TestScannerResetTail:
         scanner.reset_tail()
         scanner.feed(aws_frames.content("b"))
         assert scanner.counts["assistantResponseEvent"] == 2
+
+
+class TestStreamOutcomeDuplicateCounters:
+    """StreamOutcome carries the dropped-duplicate counters read by the response summary."""
+
+    def test_defaults_are_zero(self):
+        """
+        What it does: Creates an outcome.
+        Purpose: No duplicate was recorded yet.
+        """
+        outcome = StreamOutcome()
+        assert outcome.duplicate_content_frames == 0
+        assert outcome.duplicate_content_chars == 0
+
+    def test_instances_do_not_share_counters(self):
+        """
+        What it does: Changes one outcome.
+        Purpose: Counters are per response, never shared.
+        """
+        first, second = StreamOutcome(), StreamOutcome()
+        first.duplicate_content_frames += 5
+        assert second.duplicate_content_frames == 0

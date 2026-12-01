@@ -5466,7 +5466,8 @@ class TestResponseSummary:
         text = format_response_summary("openai", "claude-sonnet-5.5", "stop", 120, 30, [], 0, True)
         assert text == (
             "api=openai model=claude-sonnet-5.5 finish=stop text_chars=120 reasoning_chars=30 "
-            "tool_calls=0[] truncated_tools=0 metering=true empty=false"
+            "tool_calls=0[] truncated_tools=0 metering=true empty=false "
+            "upstream_bytes=0 dup_frames=0 dup_chars=0"
         )
 
     def test_empty_response_is_flagged(self):
@@ -5529,3 +5530,89 @@ class TestResponseSummary:
         assert lines[0].startswith("INFO|")
         assert "model=m{0}" in lines[0]
         assert "tool_calls=1[t{1}]" in lines[0]
+
+
+class TestResponseSummaryDuplicateFields:
+    """[ResponseSummary]: upstream size and dropped duplicate frames."""
+
+    def test_format_includes_upstream_bytes_and_duplicates(self):
+        """
+        What it does: Formats a summary with upstream_bytes and dropped duplicates.
+        Purpose: The three fields are written at the end of the line.
+        """
+        text = format_response_summary(
+            "openai", "m", "stop", 120, 0, [], 0, True,
+            upstream_bytes=1105449, duplicate_frames=9000, duplicate_chars=18000,
+        )
+        assert text.endswith("upstream_bytes=1105449 dup_frames=9000 dup_chars=18000")
+
+    def test_many_duplicates_log_a_warning(self):
+        """
+        What it does: Logs a summary with 20 dropped frames (the threshold).
+        Purpose: A model looping on one token must stand out as WARNING.
+        """
+        messages, handler_id = _capture_logs("INFO")
+        try:
+            log_response_summary("openai", "m", "stop", 5, 0, [], duplicate_frames=20, duplicate_chars=40)
+        finally:
+            logger.remove(handler_id)
+        lines = [m for m in messages if "[ResponseSummary]" in m]
+        assert len(lines) == 1
+        assert lines[0].startswith("WARNING|")
+        assert "dup_frames=20" in lines[0]
+
+    def test_few_duplicates_stay_info(self):
+        """
+        What it does: Logs a summary with 19 dropped frames (just below the threshold).
+        Purpose: Occasional legitimate repeats do not raise a warning.
+        """
+        messages, handler_id = _capture_logs("INFO")
+        try:
+            log_response_summary("openai", "m", "stop", 5, 0, [], duplicate_frames=19, duplicate_chars=38)
+        finally:
+            logger.remove(handler_id)
+        lines = [m for m in messages if "[ResponseSummary]" in m]
+        assert lines[0].startswith("INFO|")
+
+    @pytest.mark.asyncio
+    async def test_parse_kiro_stream_fills_the_outcome(self, aws_frames, mock_response):
+        """
+        What it does: Real bytes with 30 identical content frames, parsed with an outcome.
+        Purpose: The outcome gets the dropped frame and character counts; the text is delivered once.
+        """
+        from kiro.upstream_guard import StreamOutcome
+        data = aws_frames.content("ab") * 30 + aws_frames.context_usage(1.0) + aws_frames.metering(0.1)
+        response = _bytes_response(mock_response, [data])
+        outcome = StreamOutcome()
+        events = [e async for e in parse_kiro_stream(response, first_token_timeout=5, outcome=outcome)]
+        assert "".join(e.content for e in events if e.type == "content") == "ab"
+        assert outcome.duplicate_content_frames == 29
+        assert outcome.duplicate_content_chars == 58
+
+    @pytest.mark.asyncio
+    async def test_collect_stream_to_result_reports_bytes_and_duplicates(self, aws_frames, mock_response):
+        """
+        What it does: collect_stream_to_result over a stream with repeated frames.
+        Purpose: StreamResult carries upstream_bytes and the duplicate counters (non-streaming path).
+        """
+        data = aws_frames.content("xy") * 5 + aws_frames.content("z") + aws_frames.context_usage(1.0) + aws_frames.metering(0.1)
+        response = _bytes_response(mock_response, [data])
+        with patch("kiro.streaming_core.EMPTY_RESPONSE_AS_ERROR", False):
+            result = await collect_stream_to_result(response, first_token_timeout=5)
+        assert result.content == "xyz"
+        assert result.duplicate_content_frames == 4
+        assert result.duplicate_content_chars == 8
+        assert result.upstream_bytes == len(data)
+
+    @pytest.mark.asyncio
+    async def test_clean_stream_has_zero_duplicates(self, aws_frames, mock_response):
+        """
+        What it does: Normal stream without repeated frames.
+        Purpose: The counters stay at zero.
+        """
+        data = aws_frames.content("a") + aws_frames.content("b") + aws_frames.context_usage(1.0) + aws_frames.metering(0.1)
+        response = _bytes_response(mock_response, [data])
+        with patch("kiro.streaming_core.EMPTY_RESPONSE_AS_ERROR", False):
+            result = await collect_stream_to_result(response, first_token_timeout=5)
+        assert result.duplicate_content_frames == 0
+        assert result.duplicate_content_chars == 0

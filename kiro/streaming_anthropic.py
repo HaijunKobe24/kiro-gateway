@@ -727,6 +727,9 @@ async def stream_kiro_to_anthropic(
             tool_names=[str(block.get("name", "")) for block in tool_blocks],
             truncated_tools=len(truncated_tools),
             metering_seen=outcome.scanner.saw_metering,
+            upstream_bytes=outcome.scanner.bytes_received,
+            duplicate_frames=outcome.duplicate_content_frames,
+            duplicate_chars=outcome.duplicate_content_chars,
         )
         # Send message_delta with stop_reason and usage
         usage_payload = {
@@ -970,6 +973,9 @@ async def collect_anthropic_response(
         ],
         truncated_tools=sum(1 for tc in result.tool_calls if tc.get("_truncation_detected")),
         metering_seen=result.usage is not None,
+        upstream_bytes=result.upstream_bytes,
+        duplicate_frames=result.duplicate_content_frames,
+        duplicate_chars=result.duplicate_content_chars,
     )
     logger.debug(
         f"[Anthropic Non-Streaming] Completed: "

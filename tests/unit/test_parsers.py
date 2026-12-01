@@ -2062,3 +2062,70 @@ class TestPendingToolState:
         ])
         completed, interrupted = parser.pending_tool_state()
         assert len(completed) == 1 and interrupted is None
+
+
+class TestDuplicateContentCounters:
+    """AwsEventStreamParser counts the content frames it drops as repeats (diagnostics)."""
+
+    @staticmethod
+    def _content_frame(text: str) -> bytes:
+        """Raw bytes of one assistantResponseEvent content frame (parser input format)."""
+        return ('{"content":"' + text + '"}').encode("utf-8")
+
+    def test_counters_start_at_zero(self):
+        """
+        What it does: Creates a parser.
+        Purpose: Nothing was dropped yet.
+        """
+        parser = AwsEventStreamParser()
+        assert parser.duplicate_content_frames == 0
+        assert parser.duplicate_content_chars == 0
+
+    def test_repeated_frame_is_dropped_and_counted(self):
+        """
+        What it does: Feeds the same content frame four times in a row.
+        Purpose: Only the first is delivered; three drops and their characters are counted.
+        """
+        parser = AwsEventStreamParser()
+        events = []
+        for _ in range(4):
+            events += parser.feed(self._content_frame("abc"))
+        contents = [e["data"] for e in events if e["type"] == "content"]
+        assert contents == ["abc"]
+        assert parser.duplicate_content_frames == 3
+        assert parser.duplicate_content_chars == 9
+
+    def test_different_frames_are_not_counted(self):
+        """
+        What it does: Feeds alternating frames "a", "b", "a", "b".
+        Purpose: Only consecutive repeats count; alternating text loses nothing.
+        """
+        parser = AwsEventStreamParser()
+        events = []
+        for text in ("a", "b", "a", "b"):
+            events += parser.feed(self._content_frame(text))
+        assert [e["data"] for e in events if e["type"] == "content"] == ["a", "b", "a", "b"]
+        assert parser.duplicate_content_frames == 0
+
+    def test_counters_are_per_parser(self):
+        """
+        What it does: Two parsers, only the first sees duplicates.
+        Purpose: No shared state between streams.
+        """
+        first, second = AwsEventStreamParser(), AwsEventStreamParser()
+        for _ in range(3):
+            first.feed(self._content_frame("x"))
+        second.feed(self._content_frame("x"))
+        assert first.duplicate_content_frames == 2
+        assert second.duplicate_content_frames == 0
+
+    def test_empty_content_repeat_counts_zero_chars(self):
+        """
+        What it does: Two empty content frames in a row.
+        Purpose: Boundary: a dropped empty frame counts as a frame with 0 characters.
+        """
+        parser = AwsEventStreamParser()
+        parser.feed(self._content_frame(""))
+        parser.feed(self._content_frame(""))
+        assert parser.duplicate_content_frames == 1
+        assert parser.duplicate_content_chars == 0

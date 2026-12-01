@@ -353,6 +353,9 @@ async def stream_kiro_to_openai_internal(
             tool_names=[str((tc.get("function") or {}).get("name") or "") for tc in all_tool_calls],
             truncated_tools=sum(1 for tc in all_tool_calls if tc.get("_truncation_detected")),
             metering_seen=received_usage,
+            upstream_bytes=outcome.scanner.bytes_received,
+            duplicate_frames=outcome.duplicate_content_frames,
+            duplicate_chars=outcome.duplicate_content_chars,
         )
         # Count completion_tokens (output) using tiktoken
         completion_tokens = count_tokens(full_content + full_thinking_content)
